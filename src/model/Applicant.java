@@ -13,7 +13,7 @@ import java.util.Set;
  */
 public class Applicant {
 
-    private String applicantNumber;
+    private final String applicantNumber;
     private String lastName;
     private String firstName;
     private String middleInitial;
@@ -23,8 +23,8 @@ public class Applicant {
     public double getCictScore() { return cictScore; }
     public void setCictScore(double cictScore) { this.cictScore = cictScore; }
 
-    private List<Program> eligiblePrograms;
-    private EnumSet<Trait> traits;
+    private final List<Program> eligiblePrograms;
+    private final EnumSet<Trait> traits;
 
     public Applicant(String applicantNumber, String lastName,
                      String firstName, String middleInitial) {

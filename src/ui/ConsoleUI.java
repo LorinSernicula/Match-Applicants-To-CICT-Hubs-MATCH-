@@ -2,6 +2,10 @@ package ui;
 
 import engine.MatchingEngine;
 import engine.WaitlistManager;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Scanner;
 import model.Applicant;
 import model.ChoiceResult;
 import model.MatchResult;
@@ -9,11 +13,6 @@ import model.Program;
 import model.RankedProgram;
 import model.Trait;
 import repository.ApplicantRepository;
-
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-import java.util.Scanner;
 
 /*
  * Member 4: console intake form, menus, prompts and result printing.
@@ -53,12 +52,12 @@ public class ConsoleUI {
             printMenu();
             String choice = prompt("Choose an option: ");
             switch (choice) {
-                case "1": registerApplicant(); break;
-                case "2": viewResult();        break;
-                case "3": listApplicants();    break;
-                case "4": viewWaitlists();     break;
-                case "0": running = false;     break;
-                default:  System.out.println("Invalid option. Try again.");
+                case "1" -> registerApplicant(); 
+                case "2" -> viewResult();        
+                case "3" -> listApplicants();    
+                case "4" -> viewWaitlists();    
+                case "0" -> running = false;     
+                default ->  System.out.println("Invalid option. Try again.");
             }
         }
         System.out.println("Goodbye!");
