@@ -2,12 +2,17 @@ package ui;
 
 import engine.MatchingEngine;
 import engine.WaitlistManager;
+import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
 import java.awt.GridLayout;
+import java.awt.Insets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import javax.swing.BorderFactory;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
@@ -15,6 +20,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.JTextField;
 import model.Applicant;
 import model.ChoiceResult;
 import model.MatchResult;
@@ -29,7 +35,7 @@ public class DialogUI {
     private static final double MIN_SCORE = 0.0;
     private static final double MAX_SCORE = 100.0;   // placeholder: adjust to the real CICT scale
 
-    /** Thrown when the user presses Cancel or closes a dialog mid-registration. */
+    /** Thrown when the user presses Cancel or closes a single-field dialog. */
     private static class CancelledException extends RuntimeException { }
 
     private final ApplicantRepository repo;
@@ -69,32 +75,36 @@ public class DialogUI {
 
     // ---------------- menu actions ----------------
 
+    /*
+     * One form collects everything at once. If anything is wrong, all the
+     * problems are listed together and the SAME form is shown again, so
+     * nothing the user typed or ticked is lost.
+     */
     private void registerApplicant() {
-        try {
-            String number = askApplicantNumber();
-            String last = askName("Last name:");
-            String first = askName("First name:");
-            String middle = askMiddleInitial();
-            List<Trait> traits = askTraits();
-            List<Program> programs = askPrograms();
-            double score = askScore();
+        RegistrationForm form = new RegistrationForm();
 
-            Applicant applicant = new Applicant(number, last, first, middle);
-            for (Trait t : traits) {
-                applicant.addTrait(t);
+        while (true) {
+            int answer = JOptionPane.showConfirmDialog(null, form.panel,
+                    "New Applicant - " + TITLE,
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+            if (answer != JOptionPane.OK_OPTION) {
+                info("Registration cancelled.");
+                return;
             }
-            for (Program p : programs) {
-                applicant.addEligibleProgram(p);
-            }
-            applicant.setCictScore(score);
 
+            List<String> problems = validate(form);
+            if (!problems.isEmpty()) {
+                error("Please fix the following:\n\n- " + String.join("\n- ", problems));
+                continue;
+            }
+
+            Applicant applicant = form.toApplicant();
             repo.save(applicant);
 
             MatchResult result = engine.process(applicant);
             repo.saveResult(result);
             showText("Result", buildResultText(result));
-        } catch (CancelledException e) {
-            info("Registration cancelled.");
+            return;
         }
     }
 
@@ -141,138 +151,193 @@ public class DialogUI {
         showText("Waitlists", sb.toString());
     }
 
-    // ---------------- input helpers ----------------
+    // ---------------- validation ----------------
 
-    private String askApplicantNumber() {
-        while (true) {
-            String number = prompt("Applicant no.:");
-            if (!validator.isValidApplicantNumber(number)) {
-                error("Invalid applicant number format.");
-            } else if (repo.exists(number)) {
-                error("That applicant number already exists.");
-            } else {
-                return number;
-            }
+    /* Checks every field and returns ALL problems found (empty list = valid). */
+    private List<String> validate(RegistrationForm form) {
+        List<String> problems = new ArrayList<>();
+
+        String number = form.number();
+        if (!validator.isValidApplicantNumber(number)) {
+            problems.add("Applicant number has an invalid format (example: 2026-0042).");
+        } else if (repo.exists(number)) {
+            problems.add("Applicant number " + number + " already exists.");
         }
+
+        if (!isValidName(form.last())) {
+            problems.add("Last name is required (letters only).");
+        }
+        if (!isValidName(form.first())) {
+            problems.add("First name is required (letters only).");
+        }
+
+        String middle = form.middle();
+        if (!middle.isEmpty() && !(middle.length() == 1 && Character.isLetter(middle.charAt(0)))) {
+            problems.add("Middle initial must be a single letter (or left blank).");
+        }
+
+        if (parseScore(form.scoreText()) == null) {
+            problems.add(String.format("CICT score must be a number from %.0f to %.0f.",
+                    MIN_SCORE, MAX_SCORE));
+        }
+
+        List<Program> choices = form.selectedPrograms();
+        if (form.hasDuplicateChoice()) {
+            problems.add("The same program was picked more than once.");
+        } else if (choices.isEmpty()) {
+            problems.add("Pick at least one program choice.");
+        }
+
+        return problems;
     }
 
-    private String askName(String label) {
-        while (true) {
-            String s = prompt(label);
-            if (!s.isEmpty() && s.matches("[A-Za-z .'-]+")) {
-                return s;
-            }
-            error("Please enter a valid name (letters only).");
-        }
+    private boolean isValidName(String s) {
+        return !s.isEmpty() && s.matches("[A-Za-z .'-]+");
     }
 
-    private String askMiddleInitial() {
-        while (true) {
-            String s = prompt("Middle initial (leave blank if none):");
-            if (s.isEmpty()) {
-                return "";
+    /* Returns null when the text is not a number inside the allowed range. */
+    private static Double parseScore(String s) {
+        try {
+            double score = Double.parseDouble(s);
+            if (score >= MIN_SCORE && score <= MAX_SCORE) {
+                return score;
             }
-            if (s.length() == 1 && Character.isLetter(s.charAt(0))) {
-                return s.toUpperCase();
-            }
-            error("Enter a single letter.");
+        } catch (NumberFormatException ignored) {
+            // fall through
         }
+        return null;
     }
 
-    /** Checkbox list of traits. Ticking none is allowed. */
-    private List<Trait> askTraits() {
-        Trait[] all = Trait.values();
-        JPanel panel = new JPanel(new GridLayout(0, 1, 0, 4));
-        panel.add(new JLabel("Select the traits that describe you:"));
-        JCheckBox[] boxes = new JCheckBox[all.length];
-        for (int i = 0; i < all.length; i++) {
-            boxes[i] = new JCheckBox(all[i].getDisplayName());
-            panel.add(boxes[i]);
-        }
+    // ---------------- the single registration form ----------------
 
-        int answer = JOptionPane.showConfirmDialog(null, panel, TITLE,
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (answer != JOptionPane.OK_OPTION) {
-            throw new CancelledException();
-        }
-
-        List<Trait> chosen = new ArrayList<>();
-        for (int i = 0; i < all.length; i++) {
-            if (boxes[i].isSelected()) {
-                chosen.add(all[i]);
-            }
-        }
-        return chosen;
-    }
-
-    /**
-     * One drop-down per preference rank (1st choice, 2nd choice, ...).
-     * Drop-downs keep the order, which tick boxes cannot. At least one is required.
+    /*
+     * All registration inputs on one panel: details, trait checkboxes, and one
+     * drop-down per preference rank. Package-private so it can be tested.
      */
-    private List<Program> askPrograms() {
-        Program[] all = Program.values();
+    static class RegistrationForm {
 
-        String[] labels = new String[all.length + 1];
-        labels[0] = "(none)";
-        for (int i = 0; i < all.length; i++) {
-            labels[i + 1] = all[i] + " - " + all[i].getFullName();
-        }
+        final JTextField numberField = new JTextField(18);
+        final JTextField lastField = new JTextField(18);
+        final JTextField firstField = new JTextField(18);
+        final JTextField middleField = new JTextField(3);
+        final JTextField scoreField = new JTextField(8);
+        final JCheckBox[] traitBoxes;
+        final List<JComboBox<String>> choiceCombos = new ArrayList<>();
+        final JPanel panel;
 
-        JPanel panel = new JPanel(new GridLayout(0, 2, 8, 6));
-        List<JComboBox<String>> combos = new ArrayList<>();
-        for (int i = 0; i < all.length; i++) {
-            JComboBox<String> combo = new JComboBox<>(labels);
-            combos.add(combo);
-            panel.add(new JLabel("Choice " + (i + 1) + ":"));
-            panel.add(combo);
-        }
+        private final Program[] programs = Program.values();
+        private final Trait[] traits = Trait.values();
 
-        // Same panel is reused on every retry, so selections are kept after an error.
-        while (true) {
-            int answer = JOptionPane.showConfirmDialog(null, panel,
-                    "Programs you are applying to (in order of preference)",
-                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-            if (answer != JOptionPane.OK_OPTION) {
-                throw new CancelledException();
+        RegistrationForm() {
+            // --- applicant details ---
+            JPanel details = new JPanel(new GridBagLayout());
+            details.setBorder(BorderFactory.createTitledBorder("Applicant details"));
+            addRow(details, 0, "Applicant no.:", numberField);
+            addRow(details, 1, "Last name:", lastField);
+            addRow(details, 2, "First name:", firstField);
+            addRow(details, 3, "Middle initial (optional):", middleField);
+            addRow(details, 4, String.format("CICT score (%.0f-%.0f):", MIN_SCORE, MAX_SCORE), scoreField);
+
+            // --- trait checklist (two columns) ---
+            JPanel traitPanel = new JPanel(new GridLayout(0, 2, 12, 2));
+            traitPanel.setBorder(BorderFactory.createTitledBorder("Traits (tick all that describe you)"));
+            traitBoxes = new JCheckBox[traits.length];
+            for (int i = 0; i < traits.length; i++) {
+                traitBoxes[i] = new JCheckBox(traits[i].getDisplayName());
+                traitPanel.add(traitBoxes[i]);
             }
 
+            // --- ranked program choices ---
+            String[] labels = new String[programs.length + 1];
+            labels[0] = "(none)";
+            for (int i = 0; i < programs.length; i++) {
+                labels[i + 1] = programs[i] + " - " + programs[i].getFullName();
+            }
+            JPanel choicePanel = new JPanel(new GridBagLayout());
+            choicePanel.setBorder(BorderFactory.createTitledBorder(
+                    "Program choices (1st = most preferred)"));
+            for (int i = 0; i < programs.length; i++) {
+                JComboBox<String> combo = new JComboBox<>(labels);
+                choiceCombos.add(combo);
+                addRow(choicePanel, i, "Choice " + (i + 1) + ":", combo);
+            }
+
+            panel = new JPanel(new BorderLayout(0, 8));
+            panel.add(details, BorderLayout.NORTH);
+            panel.add(traitPanel, BorderLayout.CENTER);
+            panel.add(choicePanel, BorderLayout.SOUTH);
+        }
+
+        private static void addRow(JPanel p, int row, String label, java.awt.Component field) {
+            GridBagConstraints c = new GridBagConstraints();
+            c.gridy = row;
+            c.insets = new Insets(3, 6, 3, 6);
+            c.anchor = GridBagConstraints.WEST;
+
+            c.gridx = 0;
+            p.add(new JLabel(label), c);
+
+            c.gridx = 1;
+            c.weightx = 1.0;
+            c.fill = GridBagConstraints.HORIZONTAL;
+            p.add(field, c);
+        }
+
+        String number() { return numberField.getText().trim(); }
+        String last() { return lastField.getText().trim(); }
+        String first() { return firstField.getText().trim(); }
+        String middle() { return middleField.getText().trim(); }
+        String scoreText() { return scoreField.getText().trim(); }
+
+        List<Trait> selectedTraits() {
+            List<Trait> chosen = new ArrayList<>();
+            for (int i = 0; i < traits.length; i++) {
+                if (traitBoxes[i].isSelected()) {
+                    chosen.add(traits[i]);
+                }
+            }
+            return chosen;
+        }
+
+        /* Chosen programs in rank order; "(none)" slots are skipped, duplicates dropped. */
+        List<Program> selectedPrograms() {
             List<Program> chosen = new ArrayList<>();
-            boolean duplicate = false;
-            for (JComboBox<String> combo : combos) {
+            for (JComboBox<String> combo : choiceCombos) {
                 int index = combo.getSelectedIndex();
-                if (index == 0) {
-                    continue;
-                }
-                Program p = all[index - 1];
-                if (chosen.contains(p)) {
-                    duplicate = true;
-                } else {
-                    chosen.add(p);
+                if (index > 0 && !chosen.contains(programs[index - 1])) {
+                    chosen.add(programs[index - 1]);
                 }
             }
-
-            if (duplicate) {
-                error("You picked the same program more than once.");
-            } else if (chosen.isEmpty()) {
-                error("Pick at least one program.");
-            } else {
-                return chosen;
-            }
+            return chosen;
         }
-    }
 
-    private double askScore() {
-        while (true) {
-            String s = prompt(String.format("CICT score (%.0f-%.0f):", MIN_SCORE, MAX_SCORE));
-            try {
-                double score = Double.parseDouble(s);
-                if (score >= MIN_SCORE && score <= MAX_SCORE) {
-                    return score;
+        boolean hasDuplicateChoice() {
+            List<Program> seen = new ArrayList<>();
+            for (JComboBox<String> combo : choiceCombos) {
+                int index = combo.getSelectedIndex();
+                if (index > 0) {
+                    if (seen.contains(programs[index - 1])) {
+                        return true;
+                    }
+                    seen.add(programs[index - 1]);
                 }
-            } catch (NumberFormatException ignored) {
-                // fall through to the error message
             }
-            error("Enter a number between " + (int) MIN_SCORE + " and " + (int) MAX_SCORE + ".");
+            return false;
+        }
+
+        /* Call only after validation has passed. */
+        Applicant toApplicant() {
+            String middle = middle();
+            Applicant applicant = new Applicant(number(), last(), first(),
+                    middle.isEmpty() ? "" : middle.toUpperCase());
+            for (Trait t : selectedTraits()) {
+                applicant.addTrait(t);
+            }
+            for (Program p : selectedPrograms()) {
+                applicant.addEligibleProgram(p);
+            }
+            applicant.setCictScore(Double.parseDouble(scoreText()));
+            return applicant;
         }
     }
 
